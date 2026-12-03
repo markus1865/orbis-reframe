@@ -36,6 +36,10 @@ class QTimer;
 //                                        ruler is the only thing that moves
 //                                        the playhead; clicks on the track
 //                                        rows select, they don't seek.
+//   Selection:
+//   * drag on empty space              -> a selection rectangle
+//   * Ctrl+click / Ctrl+drag           -> flip one clip / the touched clips
+//   * Shift+click                      -> the range from the last clicked clip
 //   Main track:
 //   * drag a clip's left/right edge    -> clipTrimIn/OutRequested (source ms)
 //   * click a clip                     -> clipSelected (no seek)
@@ -478,12 +482,18 @@ private:
     QRect layerBox(int trackIndex) const;
     QString layerToolTip(int trackIndex) const;
     Hit hitTest(QPoint pos) const;
-    // A left drag on empty space (or Shift+drag on a clip) selects every clip
-    // it touches. `m_rubberBase` is kept when the drag adds to a selection.
-    void startRubberBand(QPoint pos, bool addToSelection);
+    // A left drag selects the clips it touches. A plain drag replaces the
+    // selection; Ctrl flips the clips in the selection from the press; Shift
+    // takes the rectangle from the last clicked clip to the pointer. The
+    // start is a timeline time and a row position, so scrolling or zooming
+    // doesn't move the corner under the pointer.
+    enum class RubberBandMode { Replace, Flip, Range };
+    void startRubberBand(qint64 startMs, int startContentY, RubberBandMode mode);
     void updateRubberBand(QPoint pos);
     void applyRubberBand();
     QRect rubberBandRect() const;
+    void setSelectionAnchor(QPoint pos); // the last clicked clip's point
+    void toggleClipInSelection(int mainClipId, int trackClipId);
     // The selection a click or a rectangle just made (no signal).
     void selectOnlyClip(int mainClipId, int trackClipId);
     // Every selected clip that has a file behind it: false when one is a
@@ -599,11 +609,22 @@ private:
     // in the sets after a click; a rectangle may hold several.
     QSet<int> m_selectedMainIds;
     QSet<int> m_selectedTrackIds;
-    // The rectangle selection in progress, and the selection it adds to.
-    QPoint m_rubberStart;
-    QPoint m_rubberEnd;
+    // The selection rectangle: its start is kept in timeline time and row
+    // space, its end follows the pointer.
+    qint64 m_rubberStartMs = 0;
+    int m_rubberStartContentY = 0;
+    qint64 m_rubberEndMs = 0;
+    int m_rubberEndContentY = 0;
+    RubberBandMode m_rubberMode = RubberBandMode::Replace;
     QSet<int> m_rubberBaseMain;
     QSet<int> m_rubberBaseTrack;
+    int m_rubberClickMainId = 0;  // a Ctrl click's clip, toggled on release
+    int m_rubberClickTrackId = 0;
+    // The last clicked clip's point, for Shift+click's range. Timeline time
+    // and row space, as the rectangle's start.
+    qint64 m_selectionAnchorMs = 0;
+    int m_selectionAnchorContentY = 0;
+    bool m_hasSelectionAnchor = false;
     bool m_canPasteGrade = false;
     bool m_canPasteStab = false;
     int m_copiedKeys = 0; // in the reframe keyframe block (for Paste keyframes)

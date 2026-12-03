@@ -192,11 +192,14 @@ void TimelineWidget::mousePressEvent(QMouseEvent *e)
     }
     m_pressPos = m_lastDragPos = e->pos();
     m_pressMs = timelineMsAt(e->pos().x());
+    const int pressContentY = e->pos().y() + m_viewTopPx;
     m_dragMoved = false;
     m_dragClipId = 0;
     m_dragRow = -1;
     m_reorderTarget = -1;
     m_drag = Drag::None;
+    m_rubberClickMainId = 0;
+    m_rubberClickTrackId = 0;
 
     // The export range's ends: their handles, or in select mode their lines.
     if (const int edge = rangeEdgeAt(e->pos())) {
@@ -224,6 +227,25 @@ void TimelineWidget::mousePressEvent(QMouseEvent *e)
         !(h.kind == Hit::MainClip && (inKeyLane(h.row, e->pos()) || keyPress)) &&
         !(h.kind == Hit::TrackClip && (inOverlayLane(h.track, h.clip, e->pos()) || keyPress)))
         clearKeySelection();
+    const auto startEmptySelection = [&] {
+        if (e->modifiers() & Qt::ControlModifier) {
+            startRubberBand(m_pressMs, pressContentY, RubberBandMode::Flip);
+            return;
+        }
+        if (e->modifiers() & Qt::ShiftModifier) {
+            startRubberBand(m_hasSelectionAnchor ? m_selectionAnchorMs : m_pressMs,
+                            m_hasSelectionAnchor ? m_selectionAnchorContentY : pressContentY,
+                            RubberBandMode::Range);
+            return;
+        }
+        m_selectedMainIds.clear();
+        m_selectedTrackIds.clear();
+        m_hasSelectionAnchor = false;
+        update();
+        emit trackClipSelected(-1);
+        emit clipSelected(0);
+        startRubberBand(m_pressMs, pressContentY, RubberBandMode::Replace);
+    };
     switch (h.kind) {
     case Hit::Header:
         if (h.track < 0) { // the main video track: folds its sound tracks away / back
@@ -256,13 +278,24 @@ void TimelineWidget::mousePressEvent(QMouseEvent *e)
         const QRect &rc = m_rows[h.row].rect;
         const bool onEdge = std::abs(e->pos().x() - rc.left()) <= kEdgeGrabPx ||
                             std::abs(e->pos().x() - rc.right()) <= kEdgeGrabPx;
-        // Shift+drag on a clip draws a selection rectangle; it adds the clip
-        // and every clip the rectangle touches to what was selected.
-        if ((e->modifiers() & Qt::ShiftModifier) && !keyOrMark && !keyLane && !onEdge) {
-            m_selectedMainIds.insert(clipId);
-            startRubberBand(e->pos(), true);
+        // The desktop convention: Ctrl+click toggles one clip, Shift+click
+        // takes the range from the last clicked clip. With a drag the same
+        // keys flip the clips a rectangle touches or take the range.
+        if ((e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) && !keyOrMark &&
+            !keyLane && !onEdge) {
+            if (e->modifiers() & Qt::ControlModifier) {
+                setSelectionAnchor(e->pos());
+                m_rubberClickMainId = clipId;
+                startRubberBand(m_pressMs, pressContentY, RubberBandMode::Flip);
+            } else {
+                m_rubberClickMainId = clipId;
+                startRubberBand(m_hasSelectionAnchor ? m_selectionAnchorMs : m_pressMs,
+                                m_hasSelectionAnchor ? m_selectionAnchorContentY : pressContentY,
+                                RubberBandMode::Range);
+            }
             return;
         }
+        setSelectionAnchor(e->pos());
         m_dragRow = h.row;
         m_dragClipId = clipId;
         selectOnlyClip(clipId, 0);
@@ -307,12 +340,22 @@ void TimelineWidget::mousePressEvent(QMouseEvent *e)
         const QRect rc = trackClipRect(h.track, c);
         const bool onEdge = std::abs(e->pos().x() - rc.left()) <= kEdgeGrabPx ||
                             std::abs(e->pos().x() - rc.right()) <= kEdgeGrabPx;
-        // As on the main track: Shift+drag selects clips, this one included.
-        if ((e->modifiers() & Qt::ShiftModifier) && !keyOrMark && !keyLane && !onEdge) {
-            m_selectedTrackIds.insert(clipId);
-            startRubberBand(e->pos(), true);
+        // As on the main track: Ctrl clicks / drags flip, Shift takes a range.
+        if ((e->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) && !keyOrMark &&
+            !keyLane && !onEdge) {
+            if (e->modifiers() & Qt::ControlModifier) {
+                setSelectionAnchor(e->pos());
+                m_rubberClickTrackId = clipId;
+                startRubberBand(m_pressMs, pressContentY, RubberBandMode::Flip);
+            } else {
+                m_rubberClickTrackId = clipId;
+                startRubberBand(m_hasSelectionAnchor ? m_selectionAnchorMs : m_pressMs,
+                                m_hasSelectionAnchor ? m_selectionAnchorContentY : pressContentY,
+                                RubberBandMode::Range);
+            }
             return;
         }
+        setSelectionAnchor(e->pos());
         selectOnlyClip(0, clipId);
         emit trackClipSelected(clipId);
         // A look-key diamond: jump the playhead to it, no drag on the clip;
@@ -348,27 +391,12 @@ void TimelineWidget::mousePressEvent(QMouseEvent *e)
         return;
     case Hit::MainEmpty:
     case Hit::TrackEmpty: // a click deselects; a drag selects a rectangle
-        if (!(e->modifiers() & Qt::ShiftModifier)) {
-            m_selectedMainIds.clear();
-            m_selectedTrackIds.clear();
-            update();
-            emit trackClipSelected(-1);
-            emit clipSelected(0);
-        }
-        startRubberBand(e->pos(), e->modifiers() & Qt::ShiftModifier);
+        startEmptySelection();
         return;
     case Hit::None:
         // The empty room below the last track selects too.
-        if (e->pos().y() > kRulerH && e->pos().y() < scrollBarTop() && e->pos().x() >= kHeaderW) {
-            if (!(e->modifiers() & Qt::ShiftModifier)) {
-                m_selectedMainIds.clear();
-                m_selectedTrackIds.clear();
-                update();
-                emit trackClipSelected(-1);
-                emit clipSelected(0);
-            }
-            startRubberBand(e->pos(), e->modifiers() & Qt::ShiftModifier);
-        }
+        if (e->pos().y() > kRulerH && e->pos().y() < scrollBarTop() && e->pos().x() >= kHeaderW)
+            startEmptySelection();
         return;
     default:
         return;
@@ -458,8 +486,10 @@ QPoint TimelineWidget::edgeScrollStep(QPoint pos) const
     // track, a header drag, and a file drag that lands on a track. Not on a
     // press's jitter: a click near the bottom shouldn't scroll.
     const bool canChangeTrack = m_drag == Drag::AudioMove && !m_dragAudioOrig.moveTargets.isEmpty();
-    const bool vertical = m_dropActive ? !m_dropClip && !m_dropTransition
-                                       : m_dragMoved && (canChangeTrack || m_drag == Drag::TrackMove);
+    const bool vertical =
+        m_dropActive ? !m_dropClip && !m_dropTransition
+                     : m_dragMoved && (canChangeTrack || m_drag == Drag::TrackMove ||
+                                       m_drag == Drag::RubberBand);
     const int top = kRulerH + kEdgeScrollBand, bottom = scrollBarTop() - kEdgeScrollBand;
     if (vertical && maxViewTop() > 0 && (pos.y() < top || pos.y() > bottom)) {
         // From a couple of pixels a tick at the band's inner edge to most of
@@ -797,8 +827,23 @@ void TimelineWidget::mouseReleaseEvent(QMouseEvent *e)
         }
         break;
     case Drag::RubberBand:
-        if (m_dragMoved)
+        if (m_dragMoved) {
             updateRubberBand(e->pos());
+        } else if (m_rubberMode == RubberBandMode::Flip) {
+            m_selectedMainIds = m_rubberBaseMain;
+            m_selectedTrackIds = m_rubberBaseTrack;
+            toggleClipInSelection(m_rubberClickMainId, m_rubberClickTrackId);
+        } else if (m_rubberMode == RubberBandMode::Range &&
+                   (m_rubberClickMainId || m_rubberClickTrackId)) {
+            if (m_hasSelectionAnchor) {
+                updateRubberBand(e->pos());
+                if (!hasClipSelection())
+                    selectOnlyClip(m_rubberClickMainId, m_rubberClickTrackId);
+            } else {
+                selectOnlyClip(m_rubberClickMainId, m_rubberClickTrackId);
+                setSelectionAnchor(e->pos());
+            }
+        }
         emit clipSelectionChanged(selectedMainClipIds(), selectedTrackClipIds());
         break;
     default:

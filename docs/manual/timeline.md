@@ -263,8 +263,10 @@ the camera's marks; so far that's the X5.
 
 Click a clip to select it. To select several clips, drag on empty space:
 a rectangle appears, and every video, overlay and audio clip it touches is
-selected. `Shift`+click or `Shift`+drag adds more clips to the selection.
-`Esc` clears it.
+selected. `Ctrl`+click adds or removes one clip. `Shift`+click selects from
+the last clicked clip to the new one, the same clips a rectangle between the
+two would select. `Ctrl`+drag flips every clip the rectangle touches: an
+unselected clip joins, a selected one leaves. `Esc` clears the selection.
 
 Right-click a selected clip to open its menu. The menu acts on the whole
 selection. Entries that need one clip, such as **Split here** or **Duplicate**,

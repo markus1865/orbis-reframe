@@ -1720,9 +1720,25 @@ void testGestureAcrossModelChange()
     }
 }
 
+// The leftmost or rightmost pixel that differs between two pictures of the
+// same view, in rows [y0, y1]: the selection rectangle's border and fill.
+int changedEdge(const QImage &with, const QImage &without, int y0, int y1, bool left)
+{
+    int found = -1;
+    for (int x = 0; x < with.width(); ++x)
+        for (int y = y0; y <= y1; ++y)
+            if (with.pixel(x, y) != without.pixel(x, y)) {
+                if (left)
+                    return x;
+                found = x;
+            }
+    return found;
+}
+
 // A left drag from empty space draws a rectangle; every clip it touches is
-// selected. The clip menu then acts on the whole set: only the actions that
-// make sense for several clips stay enabled.
+// selected. Ctrl+click toggles one, Shift+click takes a range, Ctrl+drag
+// flips from the press's selection. The clip menu then acts on the whole set:
+// only the actions that make sense for several clips stay enabled.
 void testRubberBandSelection()
 {
     Fixture f;
@@ -1744,17 +1760,6 @@ void testRubberBandSelection()
 
     CHECK(changes == 1);
     CHECK(changedMain == (QVector<int>{1}) && changedTrack == (QVector<int>{100}));
-    CHECK(f.w.selectedMainClipIds() == (QVector<int>{1}));
-    CHECK(f.w.selectedTrackClipIds() == (QVector<int>{100}));
-
-    // A plain click on an empty stretch clears it.
-    QTest::mouseClick(&f.w, Qt::LeftButton, Qt::NoModifier, QPoint(Fixture::x(1000), trackY(1)));
-    CHECK(f.w.selectedMainClipIds().isEmpty() && f.w.selectedTrackClipIds().isEmpty());
-
-    // A click selects one; Shift+click adds another.
-    QTest::mouseClick(&f.w, Qt::LeftButton, Qt::NoModifier, QPoint(Fixture::x(5000), trackY(0)));
-    CHECK(f.w.selectedTrackClipIds() == (QVector<int>{100}));
-    QTest::mouseClick(&f.w, Qt::LeftButton, Qt::ShiftModifier, QPoint(Fixture::x(5000), mainY()));
     CHECK(f.w.selectedMainClipIds() == (QVector<int>{1}));
     CHECK(f.w.selectedTrackClipIds() == (QVector<int>{100}));
 
@@ -1794,6 +1799,77 @@ void testRubberBandSelection()
     CHECK(!splitEnabled && !duplicateEnabled);
     CHECK(trashEnabled && wipeEnabled);
     CHECK(removedMain == (QVector<int>{1}) && removedTrack == (QVector<int>{100}));
+
+    // A plain timeline: two video clips, and empty room below them for a
+    // drag to start in.
+    TimelineWidget w;
+    TimelineWidget::Clip a, b;
+    a.id = 1;
+    a.label = "a";
+    a.trimOutMs = a.sourceDurationMs = 10000;
+    b.id = 2;
+    b.label = "b";
+    b.trimOutMs = b.sourceDurationMs = 10000;
+    w.setClips({a, b});
+    w.resize(kWidth, kRulerH + kMainH + 80);
+    w.show();
+    const QPoint aPoint(Fixture::x(4000), mainY());
+    const QPoint bPoint(Fixture::x(14000), mainY());
+    const int emptyY = kRulerH + kMainH + 20;
+    const QPoint emptyPoint(Fixture::x(500), emptyY);
+
+    // Ctrl+click toggles one clip.
+    QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, aPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{1}));
+    QTest::mouseClick(&w, Qt::LeftButton, Qt::ControlModifier, bPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{1, 2}));
+    QTest::mouseClick(&w, Qt::LeftButton, Qt::ControlModifier, aPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{2}));
+    QTest::mouseClick(&w, Qt::LeftButton, Qt::ControlModifier, aPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{1, 2}));
+
+    // Shift+click takes the range from the last clicked clip.
+    QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, bPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{2}));
+    QTest::mouseClick(&w, Qt::LeftButton, Qt::ShiftModifier, aPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{1, 2}));
+
+    // Ctrl+drag flips from the selection at the press; a clip the rectangle
+    // leaves again goes back to how it was.
+    QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, aPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{1}));
+    QTest::mousePress(&w, Qt::LeftButton, Qt::ControlModifier, emptyPoint);
+    QTest::mouseMove(&w, QPoint(Fixture::x(9000), mainY()));
+    CHECK(w.selectedMainClipIds().isEmpty());
+    QTest::mouseMove(&w, bPoint);
+    CHECK(w.selectedMainClipIds() == (QVector<int>{2}));
+    QTest::mouseMove(&w, QPoint(Fixture::x(9000), mainY()));
+    CHECK(w.selectedMainClipIds().isEmpty());
+    QTest::mouseRelease(&w, Qt::LeftButton, Qt::ControlModifier,
+                        QPoint(Fixture::x(9000), mainY()));
+    CHECK(w.selectedMainClipIds().isEmpty());
+
+    // The rectangle repaints on every move over empty space, and its start
+    // stays on its timeline time when the view zooms.
+    QTest::mousePress(&w, Qt::LeftButton, Qt::NoModifier, emptyPoint);
+    const QImage withoutBand = w.grab().toImage();
+    QTest::mouseMove(&w, QPoint(Fixture::x(1500), emptyY));
+    QImage image = w.grab().toImage();
+    const int startX = changedEdge(withoutBand, image, emptyY - 4, emptyY + 4, true);
+    CHECK(startX >= Fixture::x(500) - 2 && startX <= Fixture::x(500) + 2);
+    CHECK(changedEdge(withoutBand, image, emptyY - 4, emptyY + 4, false) >=
+          Fixture::x(1500) - 2);
+    QTest::mouseMove(&w, QPoint(Fixture::x(2500), emptyY));
+    image = w.grab().toImage();
+    CHECK(changedEdge(withoutBand, image, emptyY - 4, emptyY + 4, true) == startX);
+    CHECK(changedEdge(withoutBand, image, emptyY - 4, emptyY + 4, false) >=
+          Fixture::x(2500) - 2);
+    wheel(&w, QPoint(Fixture::x(2000), emptyY), 120, Qt::ControlModifier);
+    const QImage zoomed = w.grab().toImage();
+    QTest::mouseRelease(&w, Qt::LeftButton, Qt::NoModifier, QPoint(Fixture::x(2500), emptyY));
+    const QImage zoomedWithout = w.grab().toImage();
+    const int zoomedStartX = changedEdge(zoomed, zoomedWithout, emptyY - 4, emptyY + 4, true);
+    CHECK(zoomedStartX < startX); // the start's time, not its old pixel
 }
 
 // A source no longer than the shortest trim (100 ms) plays whole: its edges

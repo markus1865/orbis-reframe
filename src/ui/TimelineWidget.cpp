@@ -685,38 +685,58 @@ int TimelineWidget::trackAtY(int y) const
 
 QRect TimelineWidget::rubberBandRect() const
 {
-    return QRect(m_rubberStart, m_rubberEnd).normalized();
+    const QPoint start(xForTimelineMs(m_rubberStartMs), m_rubberStartContentY - m_viewTopPx);
+    const QPoint end(xForTimelineMs(m_rubberEndMs), m_rubberEndContentY - m_viewTopPx);
+    return QRect(start, end).normalized();
 }
 
-void TimelineWidget::startRubberBand(QPoint pos, bool addToSelection)
+void TimelineWidget::startRubberBand(qint64 startMs, int startContentY, RubberBandMode mode)
 {
     m_drag = Drag::RubberBand;
-    m_rubberStart = m_rubberEnd = pos;
-    m_rubberBaseMain = addToSelection ? m_selectedMainIds : QSet<int>();
-    m_rubberBaseTrack = addToSelection ? m_selectedTrackIds : QSet<int>();
+    m_rubberMode = mode;
+    m_rubberStartMs = m_rubberEndMs = startMs;
+    m_rubberStartContentY = m_rubberEndContentY = startContentY;
+    // A flip works from the selection at the press, so a clip the rectangle
+    // leaves again goes back to how it was.
+    m_rubberBaseMain = mode == RubberBandMode::Flip ? m_selectedMainIds : QSet<int>();
+    m_rubberBaseTrack = mode == RubberBandMode::Flip ? m_selectedTrackIds : QSet<int>();
     update();
 }
 
 void TimelineWidget::updateRubberBand(QPoint pos)
 {
-    m_rubberEnd = pos;
+    m_rubberEndMs = timelineMsAt(pos.x());
+    m_rubberEndContentY = pos.y() + m_viewTopPx;
     applyRubberBand();
+    update(); // the rectangle follows the pointer even over empty space
 }
 
 void TimelineWidget::applyRubberBand()
 {
-    QSet<int> mainIds = m_rubberBaseMain;
-    QSet<int> trackIds = m_rubberBaseTrack;
+    QSet<int> mainIds;
+    QSet<int> trackIds;
+    if (m_rubberMode == RubberBandMode::Flip) {
+        mainIds = m_rubberBaseMain;
+        trackIds = m_rubberBaseTrack;
+    }
     const QRect band = rubberBandRect();
     for (const Row &r : m_rows)
-        if (band.intersects(r.rect))
-            mainIds.insert(r.clip.id);
+        if (band.intersects(r.rect)) {
+            if (m_rubberMode == RubberBandMode::Flip && mainIds.contains(r.clip.id))
+                mainIds.remove(r.clip.id);
+            else
+                mainIds.insert(r.clip.id);
+        }
     for (int i = 0; i < m_tracks.size(); ++i) {
         if (!trackShown(i))
             continue;
         for (const TrackClipView &c : m_tracks[i].clips)
-            if (band.intersects(trackClipRect(i, c)))
-                trackIds.insert(c.id);
+            if (band.intersects(trackClipRect(i, c))) {
+                if (m_rubberMode == RubberBandMode::Flip && trackIds.contains(c.id))
+                    trackIds.remove(c.id);
+                else
+                    trackIds.insert(c.id);
+            }
     }
     QVector<int> mainClips;
     QVector<int> trackClips;
@@ -725,6 +745,29 @@ void TimelineWidget::applyRubberBand()
     for (const int id : trackIds)
         trackClips.push_back(id);
     setSelectedClips(mainClips, trackClips);
+}
+
+void TimelineWidget::setSelectionAnchor(QPoint pos)
+{
+    m_selectionAnchorMs = timelineMsAt(pos.x());
+    m_selectionAnchorContentY = pos.y() + m_viewTopPx;
+    m_hasSelectionAnchor = true;
+}
+
+void TimelineWidget::toggleClipInSelection(int mainClipId, int trackClipId)
+{
+    if (mainClipId > 0) {
+        if (m_selectedMainIds.contains(mainClipId))
+            m_selectedMainIds.remove(mainClipId);
+        else
+            m_selectedMainIds.insert(mainClipId);
+    } else if (trackClipId > 0) {
+        if (m_selectedTrackIds.contains(trackClipId))
+            m_selectedTrackIds.remove(trackClipId);
+        else
+            m_selectedTrackIds.insert(trackClipId);
+    }
+    update();
 }
 
 TimelineWidget::Hit TimelineWidget::hitTest(QPoint pos) const

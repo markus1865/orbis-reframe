@@ -703,6 +703,8 @@ void MainWindow::connectTimeline()
     // panels follow a single one, or none.
     connect(m_timelineWidget, &TimelineWidget::clipSelectionChanged, this,
             &MainWindow::selectTimelineClips);
+    connect(m_timelineWidget, &TimelineWidget::clipSelectionChanged, this,
+            &MainWindow::leaveSource);
     // The clip menu's bulk edits.
     connect(m_timelineWidget, &TimelineWidget::clipsRemoveRequested, this,
             &MainWindow::removeTimelineClips);
