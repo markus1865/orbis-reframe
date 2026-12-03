@@ -1720,6 +1720,82 @@ void testGestureAcrossModelChange()
     }
 }
 
+// A left drag from empty space draws a rectangle; every clip it touches is
+// selected. The clip menu then acts on the whole set: only the actions that
+// make sense for several clips stay enabled.
+void testRubberBandSelection()
+{
+    Fixture f;
+    int changes = 0;
+    QVector<int> changedMain, changedTrack;
+    QObject::connect(&f.w, &TimelineWidget::clipSelectionChanged,
+                     [&](const QVector<int> &mainIds, const QVector<int> &trackIds) {
+                         ++changes;
+                         changedMain = mainIds;
+                         changedTrack = trackIds;
+                     });
+
+    const QPoint from(Fixture::x(500), trackY(0));
+    const QPoint to(Fixture::x(9000), mainY());
+    QTest::mousePress(&f.w, Qt::LeftButton, Qt::NoModifier, from);
+    for (int i = 1; i <= 8; ++i)
+        QTest::mouseMove(&f.w, from + (to - from) * i / 8);
+    QTest::mouseRelease(&f.w, Qt::LeftButton, Qt::NoModifier, to);
+
+    CHECK(changes == 1);
+    CHECK(changedMain == (QVector<int>{1}) && changedTrack == (QVector<int>{100}));
+    CHECK(f.w.selectedMainClipIds() == (QVector<int>{1}));
+    CHECK(f.w.selectedTrackClipIds() == (QVector<int>{100}));
+
+    // A plain click on an empty stretch clears it.
+    QTest::mouseClick(&f.w, Qt::LeftButton, Qt::NoModifier, QPoint(Fixture::x(1000), trackY(1)));
+    CHECK(f.w.selectedMainClipIds().isEmpty() && f.w.selectedTrackClipIds().isEmpty());
+
+    // A click selects one; Shift+click adds another.
+    QTest::mouseClick(&f.w, Qt::LeftButton, Qt::NoModifier, QPoint(Fixture::x(5000), trackY(0)));
+    CHECK(f.w.selectedTrackClipIds() == (QVector<int>{100}));
+    QTest::mouseClick(&f.w, Qt::LeftButton, Qt::ShiftModifier, QPoint(Fixture::x(5000), mainY()));
+    CHECK(f.w.selectedMainClipIds() == (QVector<int>{1}));
+    CHECK(f.w.selectedTrackClipIds() == (QVector<int>{100}));
+
+    // Right-click a selected clip: the set stays, the bulk actions are on,
+    // and the single-clip actions are greyed out.
+    QVector<int> removedMain, removedTrack;
+    QObject::connect(&f.w, &TimelineWidget::clipsRemoveRequested,
+                     [&](const QVector<int> &mainIds, const QVector<int> &trackIds) {
+                         removedMain = mainIds;
+                         removedTrack = trackIds;
+                     });
+    bool removeText = false, splitEnabled = true, duplicateEnabled = true;
+    bool trashEnabled = false, wipeEnabled = false;
+    QTimer::singleShot(0, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu)
+            return;
+        if (auto *a = menu->findChild<QAction *>(QStringLiteral("clipRemoveAction"))) {
+            removeText = a->text().contains(QStringLiteral("2"));
+            menu->setActiveAction(a);
+        }
+        if (auto *a = menu->findChild<QAction *>(QStringLiteral("clipSplitAction")))
+            splitEnabled = a->isEnabled();
+        if (auto *a = menu->findChild<QAction *>(QStringLiteral("clipDuplicateAction")))
+            duplicateEnabled = a->isEnabled();
+        if (auto *a = menu->findChild<QAction *>(QStringLiteral("clipMoveToTrashAction")))
+            trashEnabled = a->isEnabled();
+        if (auto *a = menu->findChild<QAction *>(QStringLiteral("clipDeletePermanentlyAction")))
+            wipeEnabled = a->isEnabled();
+        QTest::keyClick(menu, Qt::Key_Return);
+    });
+    const QPoint at(Fixture::x(5000), mainY());
+    QContextMenuEvent e(QContextMenuEvent::Mouse, at, f.w.mapToGlobal(at));
+    QApplication::sendEvent(&f.w, &e);
+
+    CHECK(removeText);
+    CHECK(!splitEnabled && !duplicateEnabled);
+    CHECK(trashEnabled && wipeEnabled);
+    CHECK(removedMain == (QVector<int>{1}) && removedTrack == (QVector<int>{100}));
+}
+
 // A source no longer than the shortest trim (100 ms) plays whole: its edges
 // don't move when dragged (the test is built with _GLIBCXX_ASSERTIONS, so a
 // clamp with its bounds the wrong way round aborts it).
@@ -1880,6 +1956,7 @@ int main(int argc, char **argv)
     testFoldSound();
     testGestureAcrossModelChange();
     testSpeedMenu();
+    testRubberBandSelection();
     testTrimShortClip();
     testExportRange();
     if (g_failures == 0)

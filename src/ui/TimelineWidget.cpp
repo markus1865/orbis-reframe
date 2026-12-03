@@ -219,8 +219,14 @@ QSize TimelineWidget::minimumSizeHint() const
 void TimelineWidget::setClips(const QVector<Clip> &clips)
 {
     m_clips = clips;
-    // A selection of keys that are no longer as they were (deleted, a pane
-    // or a trim changed them, the clip is gone) is dropped.
+    // A selection or a selected keyframe block of a clip that is gone (an
+    // undo, a delete) is dropped.
+    QSet<int> alive;
+    for (const Clip &c : clips)
+        alive.insert(c.id);
+    m_selectedMainIds.intersect(alive);
+    if (m_activeClipId > 0 && !alive.contains(m_activeClipId))
+        m_activeClipId = -1;
     if (m_keySel.clipId && !m_keySel.overlay) {
         const auto it = std::find_if(clips.begin(), clips.end(),
                                      [&](const Clip &c) { return c.id == m_keySel.clipId; });
@@ -344,6 +350,15 @@ void TimelineWidget::setTracks(const QVector<TrackView> &tracks)
 {
     const bool resized = tracks.size() != m_tracks.size();
     const QVector<TrackView> oldTracks = std::exchange(m_tracks, tracks);
+    // A selected extra-track clip that is gone (an undo, a delete) is
+    // dropped; so is the active one.
+    QSet<int> alive;
+    for (const TrackView &t : tracks)
+        for (const TrackClipView &c : t.clips)
+            alive.insert(c.id);
+    m_selectedTrackIds.intersect(alive);
+    if (m_selectedAudioId > 0 && !alive.contains(m_selectedAudioId))
+        m_selectedAudioId = -1;
     // An overlay clip's selected keys, as for a main clip's (setClips).
     if (m_keySel.clipId && m_keySel.overlay) {
         const TrackClipView *c = trackClipById(m_keySel.clipId);
@@ -403,6 +418,80 @@ void TimelineWidget::setSelectedTrackClip(int clipId)
         return;
     m_selectedAudioId = clipId;
     update();
+}
+
+void TimelineWidget::setSelectedClips(const QVector<int> &mainClipIds,
+                                      const QVector<int> &trackClipIds)
+{
+    QSet<int> mainIds;
+    QSet<int> trackIds;
+    for (const int id : mainClipIds)
+        if (id > 0)
+            mainIds.insert(id);
+    for (const int id : trackClipIds)
+        if (id > 0)
+            trackIds.insert(id);
+    if (mainIds == m_selectedMainIds && trackIds == m_selectedTrackIds)
+        return;
+    m_selectedMainIds = mainIds;
+    m_selectedTrackIds = trackIds;
+    update();
+}
+
+QVector<int> TimelineWidget::selectedMainClipIds() const
+{
+    QVector<int> ids;
+    for (const Row &r : m_rows)
+        if (m_selectedMainIds.contains(r.clip.id))
+            ids.push_back(r.clip.id);
+    return ids;
+}
+
+QVector<int> TimelineWidget::selectedTrackClipIds() const
+{
+    QVector<int> ids;
+    for (const TrackView &t : m_tracks)
+        for (const TrackClipView &c : t.clips)
+            if (m_selectedTrackIds.contains(c.id))
+                ids.push_back(c.id);
+    return ids;
+}
+
+bool TimelineWidget::hasClipSelection() const
+{
+    for (const Row &r : m_rows)
+        if (m_selectedMainIds.contains(r.clip.id))
+            return true;
+    for (const TrackView &t : m_tracks)
+        for (const TrackClipView &c : t.clips)
+            if (m_selectedTrackIds.contains(c.id))
+                return true;
+    return false;
+}
+
+void TimelineWidget::selectOnlyClip(int mainClipId, int trackClipId)
+{
+    setSelectedClips(mainClipId > 0 ? QVector<int>{mainClipId} : QVector<int>(),
+                     trackClipId > 0 ? QVector<int>{trackClipId} : QVector<int>());
+}
+
+bool TimelineWidget::selectionHasFiles() const
+{
+    bool any = false;
+    for (const Row &r : m_rows)
+        if (m_selectedMainIds.contains(r.clip.id)) {
+            any = true;
+            if (r.clip.missing)
+                return false;
+        }
+    for (const TrackView &t : m_tracks)
+        for (const TrackClipView &c : t.clips)
+            if (m_selectedTrackIds.contains(c.id)) {
+                any = true;
+                if (c.missing || c.drawn)
+                    return false;
+            }
+    return any;
 }
 
 void TimelineWidget::resizeEvent(QResizeEvent *)
@@ -592,6 +681,50 @@ int TimelineWidget::trackAtY(int y) const
             return i;
     }
     return -1;
+}
+
+QRect TimelineWidget::rubberBandRect() const
+{
+    return QRect(m_rubberStart, m_rubberEnd).normalized();
+}
+
+void TimelineWidget::startRubberBand(QPoint pos, bool addToSelection)
+{
+    m_drag = Drag::RubberBand;
+    m_rubberStart = m_rubberEnd = pos;
+    m_rubberBaseMain = addToSelection ? m_selectedMainIds : QSet<int>();
+    m_rubberBaseTrack = addToSelection ? m_selectedTrackIds : QSet<int>();
+    update();
+}
+
+void TimelineWidget::updateRubberBand(QPoint pos)
+{
+    m_rubberEnd = pos;
+    applyRubberBand();
+}
+
+void TimelineWidget::applyRubberBand()
+{
+    QSet<int> mainIds = m_rubberBaseMain;
+    QSet<int> trackIds = m_rubberBaseTrack;
+    const QRect band = rubberBandRect();
+    for (const Row &r : m_rows)
+        if (band.intersects(r.rect))
+            mainIds.insert(r.clip.id);
+    for (int i = 0; i < m_tracks.size(); ++i) {
+        if (!trackShown(i))
+            continue;
+        for (const TrackClipView &c : m_tracks[i].clips)
+            if (band.intersects(trackClipRect(i, c)))
+                trackIds.insert(c.id);
+    }
+    QVector<int> mainClips;
+    QVector<int> trackClips;
+    for (const int id : mainIds)
+        mainClips.push_back(id);
+    for (const int id : trackIds)
+        trackClips.push_back(id);
+    setSelectedClips(mainClips, trackClips);
 }
 
 TimelineWidget::Hit TimelineWidget::hitTest(QPoint pos) const
